@@ -1,0 +1,6 @@
+# token_sha256 = sha256 of the client's bearer token: printf %s TOKEN | sha256sum
+clients:
+  - name: mainpc-local
+    token_sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    external: false
+    allowed_ips: [192.168.137.10]

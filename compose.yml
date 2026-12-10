@@ -1,0 +1,40 @@
+# fk-lab RAG: api (HTTP+MCP, the only writer), embedder (CPU vectors), web (human UI).
+x-rag: &rag
+  build: .
+  image: fk-rag
+  restart: unless-stopped
+  env_file: [.env]
+  networks: [rag]
+
+services:
+  api:
+    <<: *rag
+    container_name: fk-rag-api
+    command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8096"]
+    ports:
+      - "127.0.0.1:8096:8096"
+      - "${RAG_LAN_BIND:-127.0.0.1}:8096:8096"
+    volumes:
+      - /srv/data/rag:/data
+      - ./clients.yaml:/app/clients.yaml:ro
+  embedder:
+    <<: *rag
+    container_name: fk-rag-embedder
+    command: ["python", "-m", "app.embedder"]
+    volumes:
+      - /srv/data/rag:/data
+      - ./models:/models
+  web:
+    <<: *rag
+    container_name: fk-rag-web
+    command: ["uvicorn", "app.web:app", "--host", "0.0.0.0", "--port", "8095"]
+    ports:
+      - "127.0.0.1:8095:8095"
+    volumes:
+      # Read-only content; db/ stays writable for SQLite WAL and the op log of private toggles.
+      - /srv/data/rag/repo:/data/repo:ro
+      - /srv/data/rag/assets:/data/assets:ro
+      - /srv/data/rag/db:/data/db
+
+networks:
+  rag: {}

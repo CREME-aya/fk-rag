@@ -1,0 +1,6 @@
+.superpowers/
+__pycache__/
+.env
+clients.yaml
+models/
+.pytest_cache/
