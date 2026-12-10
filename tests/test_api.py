@@ -159,4 +159,8 @@ def test_history_lists_commits(parts):
         items = http.get(f"/v1/entries/{id}/history", headers=auth()).json()
         assert len(items) == 1 and "+" in items[0]["diff"] and "一行目" in items[0]["diff"]
         assert set(items[0]) == {"date", "author", "subject", "diff"}
+        from datetime import datetime
+        from app.index import JST
+        assert abs((datetime.strptime(items[0]["date"], "%Y-%m-%d %H:%M").replace(tzinfo=JST)
+                    - datetime.now(JST)).total_seconds()) < 120
         assert http.get("/v1/entries/01ZZZZZZZZZZZZZZZZZZZZZZZZ/history", headers=auth()).status_code == 404

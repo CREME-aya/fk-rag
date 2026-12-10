@@ -1,6 +1,9 @@
 """Per-entry change history from git (shared by the web UI and the API)."""
 import subprocess
+from datetime import datetime
 from pathlib import Path
+
+from app.index import JST
 
 
 def entry_history(repo_dir: Path, entry_path: Path) -> list[dict]:
@@ -15,6 +18,10 @@ def entry_history(repo_dir: Path, entry_path: Path) -> list[dict]:
         head, _, diff = block.partition("\n")
         when, author, subject = (head.split("\x00") + ["", "", ""])[:3]
         lines = [l for l in diff.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---"))]
-        items.append({"date": when[:16].replace("T", " "), "author": author, "subject": subject,
+        try:
+            when = datetime.fromisoformat(when).astimezone(JST).strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            when = when[:16].replace("T", " ")
+        items.append({"date": when, "author": author, "subject": subject,
                       "diff": "\n".join(lines)})
     return items
