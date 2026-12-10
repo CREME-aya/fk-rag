@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}記憶庫{% endblock %} · fk-lab</title>
+<link rel="stylesheet" href="/static/rag.css">
+<script src="/static/rag.js" defer></script>
+</head>
+<body>
+<div class="page">
+<header class="top">
+  <h1><span class="code">23</span>記憶庫</h1>
+  <nav>
+    <a href="/" {% if nav == "search" %}aria-current="page"{% endif %}>検索</a>
+    <a href="/log" {% if nav == "log" %}aria-current="page"{% endif %}>操作ログ</a>
+    <a href="/status" {% if nav == "status" %}aria-current="page"{% endif %}>状態</a>
+  </nav>
+</header>
+{% block body %}{% endblock %}
+</div>
+</body>
+</html>

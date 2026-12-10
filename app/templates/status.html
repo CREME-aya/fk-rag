@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}状態{% endblock %}
+{% block body %}
+<div class="stat">
+  <div><span class="meta">記事</span><b>{{ entries }}</b></div>
+  <div><span class="meta">ベクトル化待ち</span><b>{{ pending }}</b></div>
+  <div><span class="meta">使用容量（目安150GB）</span><b class="{{ 'warn' if warn }}">{{ "%.1f"|format(used / 1e9) }} GB</b>
+    {% if blocked %}<span class="warn">新しい画像を受け付けていません</span>{% elif warn %}<span class="warn">120GBを超えました</span>{% endif %}</div>
+  <div><span class="meta">ベクトル化（embedder）</span><b>{{ embedder }}</b></div>
+</div>
+{% endblock %}

@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block body %}
+<form class="search" method="get" action="/">
+  <input type="search" name="q" value="{{ q }}" placeholder="例：先週の subPC のスリープの件" autofocus aria-label="検索">
+  <input type="hidden" name="period" value="">
+  <div class="row">
+    {% for key, label in periods %}
+    <button type="button" class="chip" data-period="{{ key }}" aria-pressed="{{ 'true' if period == key else 'false' }}">{{ label }}</button>
+    {% endfor %}
+    <label>期間 <input type="date" name="start" value="{{ start }}"> 〜 <input type="date" name="end" value="{{ end }}"></label>
+  </div>
+  <div class="row">
+    <select name="type" aria-label="種類"><option value="">すべての種類</option>
+      <option value="memory" {% if type == "memory" %}selected{% endif %}>メモ</option>
+      <option value="document" {% if type == "document" %}selected{% endif %}>資料</option></select>
+    <input name="tag" value="{{ tag }}" placeholder="タグ" size="12" aria-label="タグ">
+    <input name="source" value="{{ source }}" placeholder="出典" size="12" aria-label="出典">
+    <input name="author" value="{{ author }}" placeholder="書いた接続元" size="14" aria-label="書いた接続元">
+    <button class="primary">検索</button>
+  </div>
+</form>
+{% if result %}
+<p class="meta">
+  {{ result.hits|length }}件
+  {% if result.range %}· 期間 {{ result.range[0].strftime('%Y-%m-%d') }} 〜 {{ (result.range[1]).strftime('%Y-%m-%d') }}（終了日は含まない）{% endif %}
+  {% if not result.semantic and result.query %}<span class="notice">· キーワード検索のみ（意味検索は利用できません）</span>{% endif %}
+</p>
+<ul class="results">
+{% for hit in result.hits %}
+  <li>
+    <h2><a href="/e/{{ hit.id }}">{{ hit.title }}</a></h2>
+    <p>{{ hit.snippet|highlight }}</p>
+    <div class="meta">{{ "メモ" if hit.type == "memory" else "資料" }} · 作成 {{ hit.created[:10] }}{% if hit.occurred %} · 出来事 {{ hit.occurred[:10] }}{% endif %} · {{ hit.author }}
+      {% for t in hit.tags %}<span class="tag">#{{ t }}</span>{% endfor %}</div>
+  </li>
+{% else %}
+  <li class="muted">見つかりませんでした。</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

@@ -32,6 +32,12 @@ def decode_images(items) -> list[tuple[bytes, str]]:
     return result
 
 
+def hit_dict(hit) -> dict:
+    value = asdict(hit)
+    value["snippet"] = value["snippet"].replace("\x02", "«").replace("\x03", "»")
+    return value
+
+
 def remote_embedder(url):
     def embed(text):
         response = httpx.post(f"{url}/embed", json={"text": text}, timeout=2)
@@ -117,12 +123,12 @@ def create_app(settings, clients, service) -> FastAPI:
     def search(q: str = "", type: str | None = None, tag: list[str] | None = None, limit: int = 10,
                actor: Actor = Depends(current)):
         result = service.search(actor, q, types=[type] if type else None, tags=tag, limit=limit)
-        return {"hits": [asdict(h) for h in result.hits], "semantic": result.semantic,
+        return {"hits": [hit_dict(h) for h in result.hits], "semantic": result.semantic,
                 "range": [t.isoformat() for t in result.range] if result.range else None}
 
     @app.get("/v1/recent")
     def recent(limit: int = 20, actor: Actor = Depends(current)):
-        return [asdict(h) for h in service.recent(actor, limit)]
+        return [hit_dict(h) for h in service.recent(actor, limit)]
 
     @app.get("/v1/status")
     def status(actor: Actor = Depends(current)):

@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}{{ entry.title }}{% endblock %}
+{% block body %}
+<article class="entry">
+  <h2>{{ entry.title }}</h2>
+  <dl class="meta">
+    <dt>種類</dt><dd>{{ "メモ" if entry.type == "memory" else "資料" }}{% if entry.status != "active" %} · <span class="warn">アーカイブ待ち</span>{% endif %}</dd>
+    <dt>作成</dt><dd>{{ entry.created[:16] }}</dd>
+    <dt>更新</dt><dd>{{ entry.updated[:16] }}</dd>
+    {% if entry.occurred %}<dt>出来事</dt><dd>{{ entry.occurred }}</dd>{% endif %}
+    <dt>書いた</dt><dd>{{ entry.author }}</dd>
+    {% if entry.source %}<dt>出典</dt><dd>{{ entry.source }}</dd>{% endif %}
+    <dt>タグ</dt><dd>{% for t in entry.tags %}<span class="tag">#{{ t }}</span>{% endfor %}</dd>
+    <dt>外部LLM</dt><dd>
+      <form method="post" action="/e/{{ entry.id }}/private" class="row">
+        {{ "非公開（外部のLLMには出さない）" if entry.private else "公開" }}
+        <input type="hidden" name="private" value="{{ '0' if entry.private else '1' }}">
+        <button class="chip">{{ "公開に戻す" if entry.private else "非公開にする" }}</button>
+      </form></dd>
+  </dl>
+  {% if entry.summary %}<p class="meta">要約：{{ entry.summary }}</p>{% endif %}
+  <div class="body">{{ body_html|safe }}</div>
+  <h3>変更履歴</h3>
+  {% for item in history %}
+  <details {% if loop.first %}open{% endif %}><summary class="meta">{{ item.date }} · {{ item.author }} · {{ item.subject }}</summary>
+    <pre class="diff">{{ item.diff }}</pre></details>
+  {% else %}<p class="muted">まだコミットされていません（数分ごとにまとめて記録されます）。</p>{% endfor %}
+</article>
+{% endblock %}

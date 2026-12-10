@@ -28,6 +28,7 @@ class Filters:
 
 @dataclass
 class Hit:
+    """snippet marks matches with \x02 ... \x03; callers render them."""
     id: str
     title: str
     type: str
@@ -191,7 +192,7 @@ class Index:
             if all(len(t) >= 3 for t in terms):
                 match = " AND ".join('"' + t.replace('"', '""') + '"' for t in terms)
                 rows = self.db.execute(
-                    "SELECT e.*, snippet(chunks_fts, 0, '[', ']', '…', 24) AS snip, bm25(chunks_fts) AS rank "
+                    "SELECT e.*, snippet(chunks_fts, 0, char(2), char(3), '…', 24) AS snip, bm25(chunks_fts) AS rank "
                     "FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.chunk_id JOIN entries e ON e.id=c.entry_id "
                     f"WHERE chunks_fts MATCH ? AND {where} ORDER BY rank LIMIT ?",
                     [match, *args, limit * 5]).fetchall()
@@ -240,4 +241,4 @@ def _around(text: str, term: str, width: int = 60) -> str:
     if at < 0:
         return text[:width * 2]
     start = max(0, at - width)
-    return ("…" if start else "") + text[start:at] + "[" + term + "]" + text[at + len(term):at + len(term) + width]
+    return ("…" if start else "") + text[start:at] + "\x02" + term + "\x03" + text[at + len(term):at + len(term) + width]

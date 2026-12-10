@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}操作ログ{% endblock %}
+{% block body %}
+<form class="row" method="get" action="/log" style="margin-bottom:16px">
+  <input name="client" value="{{ client }}" placeholder="接続元" size="14" aria-label="接続元">
+  <select name="action" aria-label="操作"><option value="">すべての操作</option>
+    {% for a in actions %}<option {% if a == action %}selected{% endif %}>{{ a }}</option>{% endfor %}</select>
+  <button class="primary">絞り込む</button>
+</form>
+<table class="log">
+  <thead><tr><th>日時</th><th>接続元</th><th>モデル</th><th>操作</th><th>対象・内容</th></tr></thead>
+  <tbody>
+  {% for row in rows %}
+  <tr><td class="mono">{{ row.at[:19] }}</td><td>{{ row.client }}</td><td>{{ row.model }}</td><td>{{ row.action }}</td>
+    <td>{{ row.summary }}{% for id in row.targets[:5] %} <a class="mono" href="/e/{{ id }}">{{ id[-6:] }}</a>{% endfor %}{% if row.targets|length > 5 %} …ほか{{ row.targets|length - 5 }}件{% endif %}</td></tr>
+  {% else %}<tr><td colspan="5" class="muted">記録はまだありません。</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% endblock %}

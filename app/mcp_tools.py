@@ -6,6 +6,11 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
 from app.model import InvalidInput, TooLarge
+
+
+def _hit(h):
+    from app.api import hit_dict
+    return hit_dict(h)
 from app.service import Conflict, NotFound, RateLimited
 
 WRITE_GUIDE = ("題名・タグ・出来事の日（occurred、YYYY-MM-DD、分かる時だけ）を必ず考えて付けること。"
@@ -31,7 +36,7 @@ def build_mcp(service, auth, decode_images) -> FastMCP:
     @mcp.tool(description="記憶・資料を検索する。queryには「先週の〇〇」のような相対的な日付も使える（基準はサーバーの現在時刻）。")
     async def search(query: str, ctx: Context, type: str | None = None, tags: list[str] | None = None, limit: int = 10) -> dict:
         result = await call(service.search, actor(ctx), query, types=[type] if type else None, tags=tags, limit=limit)
-        return {"hits": [asdict(h) for h in result.hits], "semantic": result.semantic,
+        return {"hits": [_hit(h) for h in result.hits], "semantic": result.semantic,
                 "range": [t.isoformat() for t in result.range] if result.range else None}
 
     @mcp.tool(description="IDで記事全体（本文と項目）を取得する。更新するときは返ったupdatedをexpected_updatedに使う。")
@@ -61,7 +66,7 @@ def build_mcp(service, auth, decode_images) -> FastMCP:
 
     @mcp.tool(description="最近の記事の一覧。")
     async def list_recent(ctx: Context, limit: int = 20) -> list[dict]:
-        return [asdict(h) for h in await call(service.recent, actor(ctx), limit)]
+        return [_hit(h) for h in await call(service.recent, actor(ctx), limit)]
 
     @mcp.tool(description="件数・ベクトル化待ち・容量の状態。")
     async def status(ctx: Context) -> dict:
