@@ -9,12 +9,13 @@ from datetime import datetime
 
 import httpx
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.auth import Auth
 from app.config import Client, load_clients, load_settings
 from app.mcp_tools import build_mcp
 from app.model import InvalidInput, TooLarge
+from app.store import ASSET_RE, image_kind
 from app.service import JST, Actor, Conflict, NotFound, RateLimited, build_service
 
 log = logging.getLogger("rag.api")
@@ -129,6 +130,17 @@ def create_app(settings, clients, service) -> FastAPI:
     @app.get("/v1/recent")
     def recent(limit: int = 20, actor: Actor = Depends(current)):
         return [hit_dict(h) for h in service.recent(actor, limit)]
+
+    @app.get("/v1/assets/{ref}")
+    def asset(ref: str, actor: Actor = Depends(current)):
+        if not ASSET_RE.fullmatch(ref):
+            raise InvalidInput("画像の参照が正しくありません")
+        try:
+            path = service.store.asset_path(ref)
+        except InvalidInput:
+            raise NotFound("画像がありません") from None
+        media = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
+        return FileResponse(path, media_type=media[image_kind(path.read_bytes()[:16])])
 
     @app.get("/v1/status")
     def status(actor: Actor = Depends(current)):

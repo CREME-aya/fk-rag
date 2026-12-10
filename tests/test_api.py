@@ -121,3 +121,20 @@ def test_mcp_lists_seven_tools_and_create_roundtrip(parts):
     assert names == ["archive", "create", "get", "list_recent", "search", "status", "update"]
     assert not created.isError and "MCP経由で書いた記憶" not in str(created.content)
     assert "MCPから" in str(found.content)
+
+
+def test_asset_served_to_authenticated_clients(parts):
+    import base64, re
+    app, _ = parts
+    png = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+    with TestClient(app) as http:
+        created = http.post("/v1/entries", headers=auth(), json={
+            "type": "document", "title": "図", "body": "説明",
+            "images": [{"data_base64": base64.b64encode(png).decode(), "caption": "構成図"}]}).json()
+        body = http.get(f"/v1/entries/{created['id']}", headers=auth()).json()["body"]
+        ref = re.search(r"\((sha256:[0-9a-f]{64})\)", body).group(1)
+        got = http.get(f"/v1/assets/{ref}", headers=auth())
+        assert got.status_code == 200 and got.headers["content-type"] == "image/png" and got.content == png
+        assert http.get(f"/v1/assets/{ref}").status_code == 401
+        assert http.get("/v1/assets/sha256:zz", headers=auth()).status_code == 400
+        assert http.get("/v1/assets/sha256:" + "0" * 64, headers=auth()).status_code == 404
