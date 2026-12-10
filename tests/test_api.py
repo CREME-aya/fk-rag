@@ -1,0 +1,123 @@
+import asyncio
+import hashlib
+import socket
+import threading
+import time
+
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+
+from app.api import create_app
+from app.config import Client
+from app.service import build_service
+
+TOKEN, EXT = "local-token", "claude-token"
+
+
+def digest(t):
+    return hashlib.sha256(t.encode()).hexdigest()
+
+
+def down(query):
+    raise ConnectionError("embedder down")
+
+
+@pytest.fixture
+def parts(settings):
+    clients = {digest(TOKEN): Client("mainpc-local", digest(TOKEN), False, ("testclient", "127.0.0.1")),
+               digest(EXT): Client("claude", digest(EXT), True)}
+    service = build_service(settings, embed=down)
+    return create_app(settings, clients, service), service
+
+
+def auth(token=TOKEN, model="qwen"):
+    return {"Authorization": f"Bearer {token}", "X-RAG-Model": model}
+
+
+def test_auth_token_and_ip_allowlist(parts):
+    app, _ = parts
+    with TestClient(app) as http:
+        assert http.get("/health").json() == {"ok": True}
+        assert http.get("/v1/status").status_code == 401
+        assert http.get("/v1/status", headers=auth("wrong")).status_code == 401
+        assert http.get("/v1/status", headers=auth()).status_code == 200
+        assert http.get("/v1/status", headers=auth(EXT)).status_code == 200  # no allowlist set
+
+
+def test_ip_outside_allowlist_is_forbidden(settings):
+    clients = {digest(TOKEN): Client("mainpc-local", digest(TOKEN), False, ("10.0.0.9",))}
+    with TestClient(create_app(settings, clients, build_service(settings, embed=down))) as http:
+        assert http.get("/v1/status", headers=auth()).status_code == 403
+        assert http.post("/mcp", headers=auth(), json={}).status_code == 403
+
+
+def test_error_mapping(parts):
+    app, _ = parts
+    with TestClient(app) as http:
+        created = http.post("/v1/entries", headers=auth(), json={"type": "memory", "title": "競合", "body": "最初"})
+        assert created.status_code == 201
+        id = created.json()["id"]
+        seen = http.get(f"/v1/entries/{id}", headers=auth()).json()["updated"]
+        assert http.patch(f"/v1/entries/{id}", headers=auth(), json={"expected_updated": seen, "body": "一"}).status_code == 200
+        assert http.patch(f"/v1/entries/{id}", headers=auth(), json={"expected_updated": seen, "body": "二"}).status_code == 409
+        assert http.get("/v1/entries/01ARZ3NDEKTSV4RRFFQ69G5FAV", headers=auth()).status_code == 404
+        assert http.get("/v1/entries/..%2Fx", headers=auth()).status_code in (400, 404)
+        assert http.post("/v1/entries", headers=auth(), json={"type": "bad", "title": "x", "body": "y"}).status_code == 400
+        big = {"type": "document", "title": "大", "body": "a" * (1024 * 1024 + 1)}
+        assert http.post("/v1/entries", headers=auth(), json=big).status_code == 413
+
+
+def test_write_succeeds_when_embedder_down(parts):
+    app, service = parts
+    with TestClient(app) as http:
+        assert http.post("/v1/entries", headers=auth(), json={"type": "memory", "title": "埋め込み停止中",
+                                                               "body": "全文検索では見つかる内容"}).status_code == 201
+        result = http.get("/v1/search", headers=auth(), params={"q": "全文検索では"}).json()
+        assert len(result["hits"]) == 1 and result["semantic"] is False
+    assert service.index.pending_count() == 1
+
+
+def test_shutdown_flushes_commits(parts):
+    app, service = parts
+    with TestClient(app) as http:
+        http.post("/v1/entries", headers=auth(), json={"type": "memory", "title": "終了時", "body": "コミットされる"})
+    assert "mainpc-local (qwen)" in service.git.git("log", "--format=%an")
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_mcp_lists_seven_tools_and_create_roundtrip(parts):
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    app, _ = parts
+    port = free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.05)
+
+    async def run():
+        async with streamablehttp_client(f"http://127.0.0.1:{port}/mcp", headers=auth(model="qwen")) as (r, w, _):
+            async with ClientSession(r, w) as session:
+                await session.initialize()
+                names = sorted(t.name for t in (await session.list_tools()).tools)
+                created = await session.call_tool("create", {"type": "memory", "title": "MCPから",
+                                                             "body": "MCP経由で書いた記憶"})
+                found = await session.call_tool("search", {"query": "MCP経由で書いた"})
+                return names, created, found
+
+    try:
+        names, created, found = asyncio.run(run())
+    finally:
+        server.should_exit = True
+        thread.join(5)
+    assert names == ["archive", "create", "get", "list_recent", "search", "status", "update"]
+    assert not created.isError and "MCP経由で書いた記憶" not in str(created.content)
+    assert "MCPから" in str(found.content)
