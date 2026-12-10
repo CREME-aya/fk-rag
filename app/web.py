@@ -1,7 +1,6 @@
 """web service: the human search screen. Reads the index and repo; the only write is the private toggle (via api)."""
 import html
 import re
-import subprocess
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -16,6 +15,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
 from app.config import load_settings
+from app.history import entry_history
 from app.index import JST, Filters, Index
 from app.model import InvalidInput
 from app.oplog import OpLog
@@ -98,20 +98,7 @@ def create_web(settings, *, embed, set_private) -> FastAPI:
                     type=type, tag=tag, source=source, author=author, result=result)
 
     def history(entry_path: Path):
-        relative = entry_path.relative_to(settings.repo_dir)
-        try:
-            out = subprocess.run(["git", "-C", str(settings.repo_dir), "log", "--follow", "-p", "--format=%x01%aI%x00%an%x00%s",
-                                  "--", str(relative)], capture_output=True, text=True, timeout=10).stdout
-        except (OSError, subprocess.TimeoutExpired):
-            return []
-        items = []
-        for block in out.split("\x01")[1:]:
-            head, _, diff = block.partition("\n")
-            when, author, subject = (head.split("\x00") + ["", "", ""])[:3]
-            lines = [l for l in diff.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---"))]
-            items.append({"date": when[:16].replace("T", " "), "author": author, "subject": subject,
-                          "diff": "\n".join(lines)})
-        return items
+        return entry_history(settings.repo_dir, entry_path)
 
     @app.get("/e/{id}", response_class=HTMLResponse)
     def entry(request: Request, id: str):

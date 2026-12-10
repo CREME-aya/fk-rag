@@ -138,3 +138,25 @@ def test_asset_served_to_authenticated_clients(parts):
         assert http.get(f"/v1/assets/{ref}").status_code == 401
         assert http.get("/v1/assets/sha256:zz", headers=auth()).status_code == 400
         assert http.get("/v1/assets/sha256:" + "0" * 64, headers=auth()).status_code == 404
+
+
+def test_private_toggle_for_local_clients_only(parts):
+    app, _ = parts
+    with TestClient(app) as http:
+        id = http.post("/v1/entries", headers=auth(), json={"type": "memory", "title": "秘密", "body": "中身"}).json()["id"]
+        assert http.post(f"/v1/entries/{id}/private", headers=auth(EXT), json={"private": True}).status_code == 403
+        got = http.post(f"/v1/entries/{id}/private", headers=auth(), json={"private": True})
+        assert got.status_code == 200 and got.json() == {"id": id, "private": True}
+        assert http.get(f"/v1/entries/{id}", headers=auth(EXT)).status_code == 404
+        assert http.post(f"/v1/entries/{id}/private", headers=auth(), json={"private": False}).json()["private"] is False
+
+
+def test_history_lists_commits(parts):
+    app, service = parts
+    with TestClient(app) as http:
+        id = http.post("/v1/entries", headers=auth(), json={"type": "memory", "title": "履歴", "body": "一行目"}).json()["id"]
+        service.git.flush_all()
+        items = http.get(f"/v1/entries/{id}/history", headers=auth()).json()
+        assert len(items) == 1 and "+" in items[0]["diff"] and "一行目" in items[0]["diff"]
+        assert set(items[0]) == {"date", "author", "subject", "diff"}
+        assert http.get("/v1/entries/01ZZZZZZZZZZZZZZZZZZZZZZZZ/history", headers=auth()).status_code == 404

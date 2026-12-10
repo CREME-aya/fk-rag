@@ -15,6 +15,7 @@ from app.auth import Auth
 from app.config import Client, load_clients, load_settings
 from app.mcp_tools import build_mcp
 from app.model import InvalidInput, TooLarge
+from app.history import entry_history
 from app.store import ASSET_RE, image_kind
 from app.service import JST, Actor, Conflict, NotFound, RateLimited, build_service
 
@@ -119,6 +120,17 @@ def create_app(settings, clients, service) -> FastAPI:
     @app.get("/v1/entries/{id}")
     def get(id: str, actor: Actor = Depends(current)):
         return asdict(service.get(actor, id))
+
+    @app.post("/v1/entries/{id}/private")
+    def private_toggle(id: str, payload: dict = Body(...), actor: Actor = Depends(current)):
+        if actor.client.external:
+            raise HTTPException(403, "外部クライアントは公開範囲を変更できません")
+        return service.set_private(actor, id, bool(payload.get("private")))
+
+    @app.get("/v1/entries/{id}/history")
+    def history(id: str, actor: Actor = Depends(current)):
+        service.get(actor, id)
+        return entry_history(settings.repo_dir, service.store.find(id))
 
     @app.get("/v1/search")
     def search(q: str = "", type: str | None = None, tag: list[str] | None = None, limit: int = 10,
