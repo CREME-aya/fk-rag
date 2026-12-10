@@ -12,7 +12,6 @@ services:
     container_name: fk-rag-api
     command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8096"]
     ports:
-      - "127.0.0.1:8096:8096"
       - "${RAG_LAN_BIND:-127.0.0.1}:8096:8096"
     volumes:
       - /srv/data/rag:/data
@@ -29,7 +28,7 @@ services:
     container_name: fk-rag-web
     command: ["uvicorn", "app.web:app", "--host", "0.0.0.0", "--port", "8095"]
     ports:
-      - "127.0.0.1:8095:8095"
+      - "127.0.0.1:8098:8095"
     volumes:
       # Read-only content; db/ stays writable for SQLite WAL and the op log of private toggles.
       - /srv/data/rag/repo:/data/repo:ro
