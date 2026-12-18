@@ -19,10 +19,16 @@ services:
   embedder:
     <<: *rag
     container_name: fk-rag-embedder
+    environment:
+      FK_RESERVATIONS: "1"
     command: ["python", "-m", "app.embedder"]
     volumes:
       - /srv/data/rag:/data
+      - ../fk-coordinator/client.py:/app/fk_reservation.py:ro
+      - ../fk-coordinator/sockets/rag:/run/fk-reservation:ro
       - ./models:/models
+      # subpc-control's socket for handing vectorising to the subPC (wake, container, /embed only).
+      - /run/subpc-rag:/run/subpc-rag
   web:
     <<: *rag
     container_name: fk-rag-web

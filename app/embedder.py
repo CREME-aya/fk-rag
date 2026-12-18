@@ -24,7 +24,7 @@ class Embedder:
         self.encode_raw, self.model_name = encode_raw, model_name
 
     @classmethod
-    def load(cls, model_name: str, cache_dir, *, threads: int = 2) -> "Embedder":
+    def load(cls, model_name: str, cache_dir, *, threads: int = 2, providers: list[str] | None = None) -> "Embedder":
         import onnxruntime
         from huggingface_hub import hf_hub_download
         from tokenizers import Tokenizer
@@ -38,7 +38,7 @@ class Embedder:
         options.intra_op_num_threads = threads
         options.inter_op_num_threads = 1
         session = onnxruntime.InferenceSession(hf_hub_download(repo, model_file, cache_dir=cache_dir), options,
-                                               providers=["CPUExecutionProvider"])
+                                               providers=providers or ["CPUExecutionProvider"])
         names = {i.name for i in session.get_inputs()}
 
         def encode_raw(texts):
@@ -52,7 +52,9 @@ class Embedder:
             weights = mask[..., None].astype(np.float32)
             return (hidden * weights).sum(axis=1) / np.clip(weights.sum(axis=1), 1e-9, None)
 
-        return cls(encode_raw, model_name=model_name)
+        embedder = cls(encode_raw, model_name=model_name)
+        embedder.device = "cuda" if session.get_providers()[0] == "CUDAExecutionProvider" else "cpu"
+        return embedder
 
     def _normalized(self, texts):
         vectors = np.asarray(self.encode_raw(texts), dtype=np.float32)
@@ -76,15 +78,29 @@ def sync_model(index, model_name: str):
 
 
 class Worker:
-    def __init__(self, index, embedder, *, batch: int = 16, idle_sleep: float = 5):
+    def __init__(self, index, embedder, *, batch: int = 16, idle_sleep: float = 5, stats=None, offloader=None):
         self.index, self.embedder, self.batch, self.idle_sleep = index, embedder, batch, idle_sleep
+        self.stats, self.offloader = stats, offloader
 
     def run_once(self) -> int:
+        if self.offloader is not None:
+            self.offloader.tick(self.index.pending_count())
         rows = self.index.pending(self.batch)
         if not rows:
             return 0
-        vectors = self.embedder.passages([text for _, text in rows])
+        texts = [text for _, text in rows]
+        vectors = None
+        if self.offloader is not None and self.offloader.active:
+            from app.offload import OffloadError
+            try:
+                vectors = self.offloader.passages(texts)
+            except OffloadError as error:
+                self.offloader.fail(error)
+        if vectors is None:
+            vectors = self.embedder.passages(texts)
         self.index.store_vectors([(chunk_id, vector) for (chunk_id, _), vector in zip(rows, vectors)])
+        if self.stats is not None:
+            self.stats.record(len(rows))
         return len(rows)
 
     def run(self, stop: threading.Event):
@@ -102,19 +118,21 @@ def main():
     from fastapi import Body, FastAPI
 
     from app.config import load_settings
+    from app.embed_stats import EmbedStats
     from app.index import Index
 
     logging.basicConfig(level=logging.INFO)
     os.nice(10)  # shares the CPU with game servers
     settings = load_settings()
     state = {"embedder": None}
+    stats = EmbedStats()
     index = Index(settings.index_db, settings.embed_dim)
     app = FastAPI(docs_url=None, redoc_url=None)
 
     @app.get("/health")
     def health():
         return {"model_loaded": state["embedder"] is not None, "model": settings.embed_model,
-                "pending": index.pending_count()}
+                "pending": index.pending_count(), "stats": stats.snapshot(index.pending_count())}
 
     @app.post("/embed")
     def embed(payload: dict = Body(...)):
@@ -129,7 +147,14 @@ def main():
         state["embedder"] = Embedder.load(settings.embed_model, Path("/models"), threads=settings.embed_threads)
         log.info("モデルを読み込みました: %s (%.0f秒)", settings.embed_model, time.monotonic() - started)
         sync_model(index, settings.embed_model)
-        Worker(Index(settings.index_db, settings.embed_dim), state["embedder"]).run(threading.Event())
+        offloader = None
+        if settings.offload_socket:
+            from app.offload import Offloader, RagSocketClient
+            socket_path = Path(settings.offload_socket)
+            offloader = Offloader(RagSocketClient(str(socket_path)), stats, model=settings.embed_model,
+                                  threshold=settings.offload_threshold, available=socket_path.exists)
+        Worker(Index(settings.index_db, settings.embed_dim), state["embedder"], stats=stats,
+               offloader=offloader).run(threading.Event())
 
     threading.Thread(target=start, daemon=True).start()
     uvicorn.run(app, host="0.0.0.0", port=8097, log_level="warning")

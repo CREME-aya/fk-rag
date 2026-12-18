@@ -27,6 +27,8 @@ class Settings:
     max_body_bytes: int = 1024 * 1024
     external_writes_per_hour: int = 60
     embed_threads: int = 2
+    offload_threshold: int = 1000
+    offload_socket: str = "/run/subpc-rag/rag.sock"
 
 
 def load_settings() -> Settings:
@@ -46,6 +48,8 @@ def load_settings() -> Settings:
         warn_bytes=int(os.getenv("RAG_WARN_BYTES", str(120 * 10**9))),
         image_limit_bytes=int(os.getenv("RAG_IMAGE_LIMIT_BYTES", str(145 * 10**9))),
         embed_threads=int(os.getenv("RAG_EMBED_THREADS", "2")),
+        offload_threshold=int(os.getenv("RAG_OFFLOAD_THRESHOLD", "1000")),
+        offload_socket=os.getenv("RAG_OFFLOAD_SOCKET", "/run/subpc-rag/rag.sock"),
     )
 
 
