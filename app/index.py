@@ -24,6 +24,15 @@ class Filters:
     sources: set | None = None
     authors: set | None = None
     include_archived: bool = False
+    source_prefixes: set | None = None  # e.g. "codex://", "claude-code:"
+    models: set | None = None  # the model part of the author, "client (model)"
+
+
+# The scheme of a source ("codex://", "claude-code:") and the model in "client (model)", for grouping.
+SCHEME = ("CASE WHEN instr(e.source, '://') > 0 THEN substr(e.source, 1, instr(e.source, '://') + 2) "
+          "WHEN instr(e.source, ':') BETWEEN 2 AND 24 THEN substr(e.source, 1, instr(e.source, ':')) ELSE '' END")
+MODEL = ("CASE WHEN instr(e.author, ' (') > 0 AND substr(e.author, -1) = ')' "
+         "THEN substr(e.author, instr(e.author, ' (') + 2, length(e.author) - instr(e.author, ' (') - 2) ELSE '' END")
 
 
 @dataclass
@@ -38,6 +47,8 @@ class Hit:
     occurred: str | None
     author: str
     tags: list
+    summary: str = ""
+    source: str = ""
 
 
 def to_timestamp(value: str | None) -> float | None:
@@ -178,6 +189,13 @@ class Index:
             clauses.append("(" + " OR ".join("e.author=? OR e.author LIKE ?" for _ in f.authors) + ")")
             for name in f.authors:
                 args += [name, name + " (%"]
+        if f.source_prefixes:
+            clauses.append("(" + " OR ".join("substr(e.source, 1, ?) = ?" for _ in f.source_prefixes) + ")")
+            for prefix in f.source_prefixes:
+                args += [len(prefix), prefix]
+        if f.models:
+            clauses.append("(" + " OR ".join("e.author LIKE ?" for _ in f.models) + ")")
+            args += ["% (" + m + ")" for m in f.models]
         if f.start:
             clauses.append("e.date_ts >= ?")
             args.append(f.start.timestamp())
@@ -189,7 +207,8 @@ class Index:
     @staticmethod
     def _hit(row, snippet, score) -> Hit:
         return Hit(row["id"], row["title"], row["type"], snippet, score, row["created"], row["occurred"],
-                   row["author"], json.loads(row["tags"] or "[]"))
+                   row["author"], json.loads(row["tags"] or "[]"), row["summary"] or "",
+                   row["source"] or "")
 
     def fts(self, query: str, *, filters: Filters, limit: int) -> list[Hit]:
         terms = [t for t in re.split(r"\s+", query.strip()) if t]
@@ -235,13 +254,56 @@ class Index:
                     hits.append(self._hit(row, row["body"][:160], -item["distance"]))
         return hits[:limit]
 
-    def recent(self, filters: Filters, limit: int) -> list[Hit]:
+    def recent(self, filters: Filters, limit: int, *, offset: int = 0, order: str = "new") -> list[Hit]:
         where, args = self._where(filters)
+        direction = "ASC" if order == "old" else "DESC"
         with self.lock:
             rows = self.db.execute(
                 "SELECT e.*, (SELECT text FROM chunks WHERE entry_id=e.id ORDER BY seq LIMIT 1) AS body "
-                f"FROM entries e WHERE {where} ORDER BY e.date_ts DESC LIMIT ?", [*args, limit]).fetchall()
+                f"FROM entries e WHERE {where} ORDER BY e.date_ts {direction}, e.id {direction} LIMIT ? OFFSET ?",
+                [*args, limit, offset]).fetchall()
         return [self._hit(r, (r["body"] or "")[:160], 0.0) for r in rows]
+
+    def count(self, filters: Filters) -> int:
+        where, args = self._where(filters)
+        with self.lock:
+            return self.db.execute(f"SELECT count(*) FROM entries e WHERE {where}", args).fetchone()[0]
+
+    def facets(self, filters: Filters, *, limit: int = 200) -> dict:
+        """Filter candidates with counts: tags, sources, authors (client name without the model), types."""
+        where, args = self._where(filters)
+        client = "CASE WHEN instr(e.author, ' (') > 0 THEN substr(e.author, 1, instr(e.author, ' (') - 1) ELSE e.author END"
+        with self.lock:
+            def pairs(sql):
+                return [[r[0], r[1]] for r in self.db.execute(sql, [*args, limit]).fetchall()]
+            return {
+                "tags": pairs(f"SELECT t.value, count(*) AS n FROM entries e, json_each(e.tags) t WHERE {where} "
+                              "GROUP BY t.value ORDER BY n DESC, t.value LIMIT ?"),
+                "sources": pairs(f"SELECT e.source, count(*) AS n FROM entries e WHERE {where} AND e.source IS NOT NULL "
+                                 "AND e.source != '' GROUP BY e.source ORDER BY n DESC, e.source LIMIT ?"),
+                "authors": pairs(f"SELECT {client} AS who, count(*) AS n FROM entries e WHERE {where} "
+                                 "GROUP BY who ORDER BY n DESC, who LIMIT ?"),
+                "schemes": pairs(f"SELECT {SCHEME} AS scheme, count(*) AS n FROM entries e WHERE {where} "
+                                 "AND e.source IS NOT NULL AND e.source != '' GROUP BY scheme HAVING scheme != '' "
+                                 "ORDER BY n DESC LIMIT ?"),
+                "models": pairs(f"SELECT {MODEL} AS model, count(*) AS n FROM entries e WHERE {where} "
+                                "GROUP BY model HAVING model != '' ORDER BY n DESC LIMIT ?"),
+            }
+
+    def type_counts(self, filters: Filters) -> dict:
+        where, args = self._where(filters)
+        with self.lock:
+            return {r[0]: r[1] for r in self.db.execute(
+                f"SELECT e.type, count(*) FROM entries e WHERE {where} GROUP BY e.type", args).fetchall()}
+
+    def timeline(self, filters: Filters, unit: str) -> list:
+        """Entry counts per month ('YYYY-MM') or day ('YYYY-MM-DD') in JST, oldest first."""
+        where, args = self._where(filters)
+        pattern = "%Y-%m" if unit == "month" else "%Y-%m-%d"
+        with self.lock:
+            return [[r[0], r[1]] for r in self.db.execute(
+                f"SELECT strftime('{pattern}', e.date_ts, 'unixepoch', '+9 hours') AS bin, count(*) "
+                f"FROM entries e WHERE {where} AND e.date_ts IS NOT NULL GROUP BY bin ORDER BY bin", args).fetchall()]
 
 
 def _around(text: str, term: str, width: int = 60) -> str:

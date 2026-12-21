@@ -111,16 +111,26 @@ def test_mcp_lists_seven_tools_and_create_roundtrip(parts):
                 created = await session.call_tool("create", {"type": "memory", "title": "MCPから",
                                                              "body": "MCP経由で書いた記憶"})
                 found = await session.call_tool("search", {"query": "MCP経由で書いた"})
-                return names, created, found
+                future = await session.call_tool("search", {"query": "MCP経由で書いた", "start": "2999-01-01"})
+                assert "MCPから" not in str(future.content)
+                by_arg = await session.call_tool("create", {"type": "memory", "title": "引数でモデル名",
+                                                            "body": "今のモデルを引数で渡す", "model": "claude-opus-5-5"})
+                return names, created, found, by_arg
 
     try:
-        names, created, found = asyncio.run(run())
+        names, created, found, by_arg = asyncio.run(run())
     finally:
         server.should_exit = True
         thread.join(5)
     assert names == ["archive", "create", "get", "list_recent", "search", "status", "update"]
     assert not created.isError and "MCP経由で書いた記憶" not in str(created.content)
     assert "MCPから" in str(found.content)
+    # A model given as a tool argument (the model actually in use) wins over the X-RAG-Model header.
+    import json
+    service = parts[1]
+    entries = {e.title: e for e in (service.store.read(json.loads(c.content[0].text)["id"]) for c in (created, by_arg))}
+    assert entries["MCPから"].author == "mainpc-local (qwen)"
+    assert entries["引数でモデル名"].author == "mainpc-local (claude-opus-5-5)"
 
 
 def test_asset_served_to_authenticated_clients(parts):
@@ -164,3 +174,10 @@ def test_history_lists_commits(parts):
         assert abs((datetime.strptime(items[0]["date"], "%Y-%m-%d %H:%M").replace(tzinfo=JST)
                     - datetime.now(JST)).total_seconds()) < 120
         assert http.get("/v1/entries/01ZZZZZZZZZZZZZZZZZZZZZZZZ/history", headers=auth()).status_code == 404
+
+
+def test_status_includes_embedder_or_none(parts):
+    app, _ = parts
+    with TestClient(app) as http:
+        body = http.get("/v1/status", headers=auth()).json()
+        assert "embedder" in body and body["embedder"] is None

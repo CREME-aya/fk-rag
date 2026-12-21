@@ -8,7 +8,7 @@ from dataclasses import asdict
 from datetime import datetime
 
 import httpx
-from fastapi import Body, Depends, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.auth import Auth
@@ -46,6 +46,16 @@ def remote_embedder(url):
         response.raise_for_status()
         return response.json()["vector"]
     return embed
+
+
+def embedder_health(url):
+    """The embedder's own view (mode, rate, ETA) for the status display; None when it cannot be reached."""
+    try:
+        response = httpx.get(f"{url}/health", timeout=2)
+        response.raise_for_status()
+        return response.json()
+    except (httpx.HTTPError, ValueError):
+        return None
 
 
 def create_app(settings, clients, service) -> FastAPI:
@@ -132,12 +142,39 @@ def create_app(settings, clients, service) -> FastAPI:
         service.get(actor, id)
         return entry_history(settings.repo_dir, service.store.find(id))
 
+    def filter_args(source, author, start, end, archived, source_prefix=None, model=None):
+        return dict(sources=source, authors=author, start=start, end=end, archived=archived,
+                    source_prefixes=source_prefix, models=model)
+
     @app.get("/v1/search")
-    def search(q: str = "", type: str | None = None, tag: list[str] | None = None, limit: int = 10,
-               actor: Actor = Depends(current)):
-        result = service.search(actor, q, types=[type] if type else None, tags=tag, limit=limit)
+    def search(q: str = "", type: str | None = None, tag: list[str] | None = Query(None), limit: int = 10,
+               source: list[str] | None = Query(None), author: list[str] | None = Query(None),
+               start: str | None = Query(None, alias="from"), end: str | None = Query(None, alias="to"),
+               archived: bool = False, source_prefix: list[str] | None = Query(None),
+               model: list[str] | None = Query(None), actor: Actor = Depends(current)):
+        result = service.search(actor, q, types=[type] if type else None, tags=tag, limit=limit,
+                                **filter_args(source, author, start, end, archived, source_prefix, model))
         return {"hits": [hit_dict(h) for h in result.hits], "semantic": result.semantic,
                 "range": [t.isoformat() for t in result.range] if result.range else None}
+
+    @app.get("/v1/entries")
+    def entries(type: str | None = None, tag: list[str] | None = Query(None), limit: int = 50, offset: int = 0,
+                order: str = "new", source: list[str] | None = Query(None), author: list[str] | None = Query(None),
+                start: str | None = Query(None, alias="from"), end: str | None = Query(None, alias="to"),
+                archived: bool = False, source_prefix: list[str] | None = Query(None),
+                model: list[str] | None = Query(None), actor: Actor = Depends(current)):
+        page = service.browse(actor, types=[type] if type else None, tags=tag, limit=limit, offset=offset,
+                              order=order, **filter_args(source, author, start, end, archived, source_prefix, model))
+        return {"hits": [hit_dict(h) for h in page["hits"]], "total": page["total"]}
+
+    @app.get("/v1/facets")
+    def facets(type: str | None = None, tag: list[str] | None = Query(None), source: list[str] | None = Query(None),
+               author: list[str] | None = Query(None), start: str | None = Query(None, alias="from"),
+               end: str | None = Query(None, alias="to"), archived: bool = False,
+               source_prefix: list[str] | None = Query(None), model: list[str] | None = Query(None),
+               actor: Actor = Depends(current)):
+        return service.facets(actor, types=[type] if type else None, tags=tag,
+                              **filter_args(source, author, start, end, archived, source_prefix, model))
 
     @app.get("/v1/recent")
     def recent(limit: int = 20, actor: Actor = Depends(current)):
@@ -156,7 +193,7 @@ def create_app(settings, clients, service) -> FastAPI:
 
     @app.get("/v1/status")
     def status(actor: Actor = Depends(current)):
-        return service.status()
+        return {**service.status(), "embedder": embedder_health(settings.embedder_url)}
 
     @app.post("/internal/entries/{id}/private")
     def private(id: str, request: Request, payload: dict = Body(...)):

@@ -1,4 +1,5 @@
 """All reads and writes go through here: validation, permissions, files, index, git, op log."""
+import dataclasses
 import difflib
 import threading
 import time
@@ -179,15 +180,45 @@ class RagService:
     def get(self, actor, id) -> Entry:
         return self._visible(actor, self.store.read(id))
 
-    def _filters(self, actor, types=None, tags=None):
+    def _filters(self, actor, types=None, tags=None, *, sources=None, authors=None, start=None, end=None,
+                 archived=False, source_prefixes=None, models=None):
+        """start/end are YYYY-MM-DD in JST; end is inclusive (the whole day)."""
         return Filters(include_private=not actor.client.external, types=set(types) if types else None,
-                       tags=set(normalize_tags(tags, self.aliases)) if tags else None)
+                       tags=set(normalize_tags(tags, self.aliases)) if tags else None,
+                       sources=set(sources) if sources else None, authors=set(authors) if authors else None,
+                       start=_day(start, "開始日"), end=_day(end, "終了日", next_day=True),
+                       include_archived=bool(archived),
+                       source_prefixes=set(source_prefixes) if source_prefixes else None,
+                       models=set(models) if models else None)
 
-    def search(self, actor, query, *, types=None, tags=None, limit=10):
-        result = self.searcher.search(query or "", filters=self._filters(actor, types, tags),
+    def search(self, actor, query, *, types=None, tags=None, limit=10, **filters):
+        result = self.searcher.search(query or "", filters=self._filters(actor, types, tags, **filters),
                                       limit=max(1, min(int(limit), 50)), now=self.now())
         self.oplog.record(actor.client.name, actor.model, "search", [h.id for h in result.hits],
                           query or "", at=self.now())
+        return result
+
+    def browse(self, actor, *, types=None, tags=None, limit=50, offset=0, order="new", **filters) -> dict:
+        """List entries (no query) with filters, newest or oldest first, a page at a time."""
+        if order not in ("new", "old"):
+            raise InvalidInput("orderはnewかoldです")
+        f = self._filters(actor, types, tags, **filters)
+        return {"hits": self.index.recent(f, max(1, min(int(limit), 100)), offset=max(0, int(offset)), order=order),
+                "total": self.index.count(f)}
+
+    def facets(self, actor, *, types=None, tags=None, **filters) -> dict:
+        """Filter candidates narrowed by the current filters. The type counts ignore the type filter, and the
+        timeline ignores the date range: per day inside one month, otherwise per month over all time."""
+        f = self._filters(actor, types, tags, **filters)
+        result = self.index.facets(f)
+        result["types"] = self.index.type_counts(dataclasses.replace(f, types=None))
+        one_month = (f.start is not None and f.end is not None and f.start.day == 1
+                     and (f.end - timedelta(seconds=1)).strftime("%Y-%m") == f.start.strftime("%Y-%m"))
+        undated = dataclasses.replace(f, start=None, end=None)
+        if one_month:
+            undated = dataclasses.replace(undated, start=f.start, end=f.end)
+        result["timeline"] = {"unit": "day" if one_month else "month",
+                              "bins": self.index.timeline(undated, "day" if one_month else "month")}
         return result
 
     def recent(self, actor, limit=20):
@@ -197,6 +228,18 @@ class RagService:
         used = self.usage()
         return {"pending": self.index.pending_count(), "entries": self.index.entry_count(), "bytes_used": used,
                 "warn": used >= self.settings.warn_bytes, "images_blocked": used >= self.settings.image_limit_bytes}
+
+
+def _day(value, label, *, next_day=False):
+    if not value:
+        return None
+    from datetime import datetime, timedelta
+    from app.dates import JST
+    try:
+        day = datetime.strptime(str(value), "%Y-%m-%d").replace(tzinfo=JST)
+    except ValueError:
+        raise InvalidInput(f"{label}はYYYY-MM-DDで指定してください") from None
+    return day + timedelta(days=1) if next_day else day
 
 
 def build_service(settings, *, embed) -> RagService:
