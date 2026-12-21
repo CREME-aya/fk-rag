@@ -60,10 +60,12 @@ class Offloader:
         self.starting = False  # the subPC is waking up: nothing is sent there yet
         self.retry_at = None
         self.last_check = 0.0
+        self.power = None
         self.reservation = None
         self.recover = False
         if os.environ.get("FK_RESERVATIONS") == "1":
-            from fk_reservation import request
+            from fk_reservation import request, power_status
+            self.power = power_status
             self.reservation = request
             self.recover = True
 
@@ -104,7 +106,33 @@ class Offloader:
                 self._stop()
                 self._back_off("ゲームの稼働中のため notePC で処理します")
 
+    def _can_reuse(self):
+        try:
+            status = self.client.status()
+            if status.get("state") == "online" and status.get("relays") == 0 and not status.get("busy"):
+                return True
+            reason = "subPCの稼働状態が変わりました"
+        except OffloadError as error:
+            reason = str(error)
+        # No remote container has been started yet. Only release the claim.
+        if self.reservation:
+            try:
+                self.reservation("release")
+            except OSError:
+                self.recover = True
+                log.exception("予約の解放確認待ち")
+        self._back_off(reason)
+        return False
+
     def _start(self):
+        try:
+            action = self.power().get("action") if self.power else "wake"
+        except (OSError, ValueError) as error:
+            self._back_off(f"省電力設定を取得できません: {error}")
+            return
+        if action not in ("wake", "reuse"):
+            self.retry_at = self.clock() + self.check_seconds
+            return
         if self.reservation:
             try:
                 if self.reservation("claim") != "ok":
@@ -116,15 +144,19 @@ class Offloader:
                 return
         self.starting = True
         try:
-            self._launch()
+            self._launch(action)
         finally:
             self.starting = False
 
-    def _launch(self):
+    def _launch(self, action):
         self.stats.set_mode("waking")
         log.info("待ちが %d 件以上のため subPC に処理を任せます", self.threshold)
         try:
-            self.client.wake()
+            if action == "reuse":
+                if not self._can_reuse():
+                    return
+            else:
+                self.client.wake()
             started = self.client.start()
         except OffloadError as error:
             return self.fail(error)

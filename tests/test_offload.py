@@ -203,6 +203,33 @@ def test_failed_stop_keeps_reservation():
     assert "release" not in client.calls and worker.recover
 
 
+def test_power_local_does_not_claim_or_wake():
+    worker, offloader, client, stats, local, _ = make(1000)
+    offloader.power = lambda: {"action": "local"}
+    offloader.reservation = lambda command: client.calls.append(command) or "ok"
+    worker.run_once()
+    assert not client.calls and local.calls == 1
+    assert stats.snapshot(0)["mode"] == "cpu"
+
+
+def test_power_reuse_never_sends_wol():
+    worker, offloader, client, _, _, _ = make(1000)
+    offloader.power = lambda: {"action": "reuse"}
+    worker.run_once()
+    assert client.calls[:2] == ["status", "start"]
+    assert "wake" not in client.calls
+
+
+def test_sleep_race_after_claim_releases_without_waking():
+    worker, offloader, client, _, local, _ = make(1000)
+    offloader.power = lambda: {"action": "reuse"}
+    offloader.reservation = lambda command: client.calls.append(command) or "ok"
+    client.status = lambda: {"state":"sleeping"}
+    worker.run_once()
+    assert client.calls == ["claim","release"]
+    assert local.calls == 1
+
+
 def test_note_pc_assists_while_subpc_works():
     worker, offloader, client, stats, local, _ = make(1000)
     assert worker.assist_once() == 0 and local.calls == 0  # not offloading: the main loop has this CPU
