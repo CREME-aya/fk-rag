@@ -70,5 +70,24 @@ def test_pending_lifecycle(tmp_path):
     index.store_vectors([(pending[0][0], [1.0, 0.0, 0.0, 0.0])])
     assert index.pending_count() == 0
     assert ids(index.knn([1.0, 0.0, 0.0, 0.0], filters=ALL, limit=5)) == [e.id]
-    index.upsert(e)  # rewrite requeues
+    e.body = "書き直した本文"
+    index.upsert(e)  # a changed text requeues
     assert index.pending_count() == 1 and index.knn([1.0, 0, 0, 0], filters=ALL, limit=5) == []
+
+
+def test_vectors_are_kept_unless_title_or_text_changes(tmp_path):
+    index = make(tmp_path)
+    e = entry("本文です", private=True)
+    index.upsert(e)
+    index.store_vectors([(i, [1.0, 0.0, 0.0, 0.0]) for i, _ in index.pending(10)])
+    e.private, e.tags = False, ["別のタグ"]
+    index.upsert(e)
+    assert index.pending_count() == 0
+    assert ids(index.fts("本文です", filters=Filters(include_private=False), limit=5)) == [e.id]
+    e.title = "新しい題名"
+    index.upsert(e)
+    assert index.pending_count() == 1
+    index.store_vectors([(i, [1.0, 0.0, 0.0, 0.0]) for i, _ in index.pending(10)])
+    e.body = "書き換えた本文です"
+    index.upsert(e)
+    assert index.pending_count() == 1

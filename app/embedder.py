@@ -3,6 +3,7 @@
 Runs one ONNX export of the configured model (onnxruntime), so the same file can later run on a GPU.
 e5 models expect "passage: " for documents and "query: " for questions.
 """
+import contextlib
 import logging
 import os
 import threading
@@ -78,36 +79,89 @@ def sync_model(index, model_name: str):
 
 
 class Worker:
-    def __init__(self, index, embedder, *, batch: int = 16, idle_sleep: float = 5, stats=None, offloader=None):
+    """The main loop (run) hands batches to the subPC while offloading, or computes them here.
+
+    While the subPC works or wakes up, a second loop (assist) keeps the notePC CPU busy too. The main loop takes
+    the queue from the front and assist from the back; `claimed` keeps them off the same chunk.
+    """
+
+    def __init__(self, index, embedder, *, batch: int = 16, assist_batch: int = 8, idle_sleep: float = 5,
+                 stats=None, offloader=None):
         self.index, self.embedder, self.batch, self.idle_sleep = index, embedder, batch, idle_sleep
+        self.assist_batch = assist_batch  # small: the end of the queue should not wait long for the slower CPU
         self.stats, self.offloader = stats, offloader
+        self.claimed: set[int] = set()
+        self.claim_lock = threading.Lock()
+        self.cpu_lock = threading.Lock()  # one batch at a time on this CPU, also when offloading ends mid-batch
+
+    @contextlib.contextmanager
+    def _claim(self, limit: int, *, newest: bool = False):
+        with self.claim_lock:
+            found = self.index.pending(limit + len(self.claimed), newest=newest)
+            rows = [row for row in found if row[0] not in self.claimed][:limit]
+            ids = {chunk_id for chunk_id, _ in rows}
+            self.claimed |= ids
+            if not rows and not self.claimed and self.stats is not None:
+                self.stats.finish()
+        try:
+            yield rows
+        finally:
+            with self.claim_lock:
+                self.claimed -= ids
+
+    def _local(self, texts):
+        with self.cpu_lock:
+            return self.embedder.passages(texts)
+
+    def _store(self, rows, vectors, place: str):
+        self.index.store_vectors([(chunk_id, vector) for (chunk_id, _), vector in zip(rows, vectors)])
+        if self.stats is not None:
+            self.stats.record(len(rows), place)
 
     def run_once(self) -> int:
         if self.offloader is not None:
             self.offloader.tick(self.index.pending_count())
-        rows = self.index.pending(self.batch)
-        if not rows:
+        with self._claim(self.batch) as rows:
+            if not rows:
+                return 0
+            if self.stats is not None:
+                self.stats.begin()
+            texts = [text for _, text in rows]
+            vectors, place = None, "cpu"
+            if self.offloader is not None and self.offloader.active:
+                from app.offload import OffloadError
+                try:
+                    vectors = self.offloader.passages(texts)
+                    place = self.stats.mode if self.stats is not None else "subpc"
+                except OffloadError as error:
+                    self.offloader.fail(error)
+            if vectors is None:
+                vectors = self._local(texts)
+            self._store(rows, vectors, place)
+            return len(rows)
+
+    def assist_once(self) -> int:
+        """One batch on the notePC CPU next to the subPC; nothing when the main loop already uses this CPU."""
+        if self.offloader is None or not (self.offloader.active or self.offloader.starting):
             return 0
-        texts = [text for _, text in rows]
-        vectors = None
-        if self.offloader is not None and self.offloader.active:
-            from app.offload import OffloadError
-            try:
-                vectors = self.offloader.passages(texts)
-            except OffloadError as error:
-                self.offloader.fail(error)
-        if vectors is None:
-            vectors = self.embedder.passages(texts)
-        self.index.store_vectors([(chunk_id, vector) for (chunk_id, _), vector in zip(rows, vectors)])
-        if self.stats is not None:
-            self.stats.record(len(rows))
-        return len(rows)
+        with self._claim(self.assist_batch, newest=True) as rows:
+            if not rows:
+                return 0
+            if self.stats is not None:
+                self.stats.begin()
+            self._store(rows, self._local([text for _, text in rows]), "cpu")
+            return len(rows)
 
     def run(self, stop: threading.Event):
+        if self.offloader is not None:
+            threading.Thread(target=self._loop, args=(self.assist_once, min(1, self.idle_sleep), stop), daemon=True).start()
+        self._loop(self.run_once, self.idle_sleep, stop)
+
+    def _loop(self, step, idle: float, stop: threading.Event):
         while not stop.is_set():
             try:
-                if not self.run_once():
-                    stop.wait(self.idle_sleep)
+                if not step():
+                    stop.wait(idle)
             except Exception:
                 log.exception("ベクトル化に失敗しました。少し待って再試行します")
                 stop.wait(30)

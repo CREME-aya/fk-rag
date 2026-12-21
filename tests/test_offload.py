@@ -43,8 +43,8 @@ class FakeIndex:
         self.rows = {i: f"text {i}" for i in range(n)}
         self.stored = {}
 
-    def pending(self, limit):
-        return sorted(self.rows.items())[:limit]
+    def pending(self, limit, *, newest=False):
+        return sorted(self.rows.items(), reverse=newest)[:limit]
 
     def pending_count(self):
         return len(self.rows)
@@ -201,3 +201,80 @@ def test_failed_stop_keeps_reservation():
     worker.active = True
     worker.tick(9)
     assert "release" not in client.calls and worker.recover
+
+
+def test_note_pc_assists_while_subpc_works():
+    worker, offloader, client, stats, local, _ = make(1000)
+    assert worker.assist_once() == 0 and local.calls == 0  # not offloading: the main loop has this CPU
+    remote = client.embed
+
+    def embed(texts):  # the notePC takes a batch while the subPC is busy with another
+        assert worker.assist_once() == 8
+        return remote(texts)
+    client.embed = embed
+    assert worker.run_once() == 16
+    stored = worker.index.stored
+    assert {i for i, v in stored.items() if v[0] == 0.5} == set(range(16))
+    assert {i for i, v in stored.items() if v[0] == 0.1} == set(range(992, 1000))
+    snap = stats.snapshot(976)
+    assert sorted(snap["places"]) == ["cpu", "subpc_cpu"] and snap["done_by"] == {"cpu": 8, "subpc_cpu": 16}
+    assert not worker.claimed
+
+
+def test_note_pc_keeps_working_while_subpc_wakes():
+    worker, offloader, client, stats, local, _ = make(1000)
+    done = []
+    client.wake = lambda: done.append(worker.assist_once())
+    worker.run_once()
+    assert done == [8] and offloader.active and not offloader.starting
+
+
+def test_the_same_chunk_is_never_taken_twice():
+    worker, offloader, client, stats, local, _ = make(1000)
+    worker.run_once()
+    worker.index.rows = {i: "t" for i in range(20)}
+    with worker._claim(16) as front, worker._claim(8, newest=True) as back:
+        assert len(front) == 16 and [i for i, _ in back] == [19, 18, 17, 16]
+        with worker._claim(16) as none:
+            assert none == []
+    assert not worker.claimed
+
+
+def test_claims_are_released_after_a_failure():
+    worker, offloader, client, stats, local, _ = make(1000)
+    worker.run_once()
+    local.passages = lambda texts: 1 / 0
+    try:
+        worker.assist_once()
+    except ZeroDivisionError:
+        pass
+    assert not worker.claimed and len(worker.index.rows) == 984
+
+
+def test_both_loops_drain_a_real_index_together(tmp_path):
+    import threading
+    import time
+
+    from app.index import Index
+    worker, offloader, client, stats, local, _ = make(0)
+    index = worker.index = Index(tmp_path / "i.sqlite", dim=768)
+    index.db.execute("INSERT INTO entries(id, title) VALUES ('e', 't')")
+    index.db.executemany("INSERT INTO chunks(entry_id,seq,text,embedding_pending) VALUES ('e',?,?,1)",
+                         [(i, f"text {i}") for i in range(1200)])
+    index.db.commit()
+    seen, remote, near = [], client.embed, local.passages
+    client.embed = lambda texts: (time.sleep(0.002), seen.extend(texts), remote(texts))[2]
+    local.passages = lambda texts: (time.sleep(0.002), seen.extend(texts), near(texts))[2]
+    worker.idle_sleep = 0.01
+    stop = threading.Event()
+    thread = threading.Thread(target=worker.run, args=(stop,))
+    thread.start()
+    deadline = time.monotonic() + 30
+    while (index.pending_count() or offloader.active) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    stop.set()
+    thread.join(5)
+    assert index.pending_count() == 0 and not offloader.active and client.calls[-1] == "stop"
+    assert len(seen) == len(set(seen)) == 1200  # everything once
+    assert index.db.execute("SELECT count(*) FROM vec_chunks").fetchone()[0] == 1200
+    assert 0 < local.calls < 150  # both took part

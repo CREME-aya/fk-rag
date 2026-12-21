@@ -89,14 +89,22 @@ class Index:
     def upsert(self, entry) -> None:
         date_ts = to_timestamp(entry.occurred) or to_timestamp(entry.created)
         searchable = "\n".join(filter(None, [entry.summary, entry.body]))
+        texts = chunk(searchable) or [entry.title]
         with self.lock:
-            self._drop_chunks(entry.id)
+            # The vectors depend on the title and the chunk texts only. When neither changed (a private toggle,
+            # tags, dates), keep the chunks: recomputing them would take the CPU for nothing.
+            old = self.db.execute("SELECT title FROM entries WHERE id=?", (entry.id,)).fetchone()
+            kept = [r["text"] for r in self.db.execute(
+                "SELECT text FROM chunks WHERE entry_id=? ORDER BY seq", (entry.id,))]
+            same = old is not None and old["title"] == entry.title and kept == texts
+            if not same:
+                self._drop_chunks(entry.id)
             self.db.execute(
                 "INSERT OR REPLACE INTO entries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (entry.id, entry.type, entry.title, json.dumps(entry.tags, ensure_ascii=False), entry.source,
                  entry.created, entry.updated, entry.occurred, entry.author, int(bool(entry.private)),
                  entry.status, entry.summary, date_ts))
-            for seq, text in enumerate(chunk(searchable) or [entry.title]):
+            for seq, text in enumerate([] if same else texts):
                 cursor = self.db.execute(
                     "INSERT INTO chunks(entry_id,seq,text,embedding_pending) VALUES (?,?,?,1)", (entry.id, seq, text))
                 self.db.execute("INSERT INTO chunks_fts(text,title,chunk_id) VALUES (?,?,?)",
@@ -109,11 +117,11 @@ class Index:
             self.db.execute("DELETE FROM entries WHERE id=?", (id,))
             self.db.commit()
 
-    def pending(self, limit: int) -> list[tuple[int, str]]:
+    def pending(self, limit: int, *, newest: bool = False) -> list[tuple[int, str]]:
         with self.lock:
             rows = self.db.execute(
                 "SELECT c.id, e.title, c.text FROM chunks c JOIN entries e ON e.id=c.entry_id "
-                "WHERE c.embedding_pending=1 ORDER BY c.id LIMIT ?", (limit,)).fetchall()
+                f"WHERE c.embedding_pending=1 ORDER BY c.id {'DESC' if newest else 'ASC'} LIMIT ?", (limit,)).fetchall()
         return [(r["id"], f"{r['title']}\n{r['text']}") for r in rows]
 
     def store_vectors(self, rows: list[tuple[int, list[float]]]) -> None:

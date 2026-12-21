@@ -57,6 +57,7 @@ class Offloader:
         self.threshold, self.retry_seconds, self.check_seconds, self.clock = threshold, retry_seconds, check_seconds, clock
         self.available = available  # False while subpc-control has no rag socket (not set up / restarting)
         self.active = False
+        self.starting = False  # the subPC is waking up: nothing is sent there yet
         self.retry_at = None
         self.last_check = 0.0
         self.reservation = None
@@ -113,6 +114,13 @@ class Offloader:
                 self.recover = True
                 self._back_off(str(error))
                 return
+        self.starting = True
+        try:
+            self._launch()
+        finally:
+            self.starting = False
+
+    def _launch(self):
         self.stats.set_mode("waking")
         log.info("待ちが %d 件以上のため subPC に処理を任せます", self.threshold)
         try:

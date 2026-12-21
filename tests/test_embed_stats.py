@@ -40,12 +40,36 @@ def test_mode_and_error():
     assert stats.snapshot(0)["last_error"] == "応答なし"
 
 
-def test_batch_size_is_the_peak_since_the_queue_was_last_empty():
+def test_progress_counts_finished_work_even_while_more_arrives():
     stats = EmbedStats(clock=Clock())
-    assert stats.snapshot(0)["batch"] == 0
-    stats.snapshot(400)
-    stats.snapshot(1000)  # more came in while working
-    snap = stats.snapshot(250)
-    assert snap["batch"] == 1000 and snap["done_ratio"] == 0.75
-    assert stats.snapshot(0)["batch"] == 0  # the queue emptied: the next batch starts afresh
-    assert stats.snapshot(30)["batch"] == 30
+    assert stats.snapshot(0)["batch"] == 0 and stats.snapshot(0)["done_ratio"] == 1.0
+    assert stats.snapshot(800)["done_ratio"] == 0.0
+    stats.record(2400)
+    snap = stats.snapshot(800)  # the queue was topped up all along
+    assert snap["batch"] == 3200 and snap["done_ratio"] == 0.75
+    stats.finish()  # the queue emptied: the next run starts afresh
+    snap = stats.snapshot(30)
+    assert snap["batch"] == 30 and snap["done_ratio"] == 0.0
+
+
+def test_idle_time_does_not_slow_the_rate():
+    clock = Clock()
+    stats = EmbedStats(clock=clock)
+    clock.now = 1000  # idle since the service started
+    stats.begin()
+    clock.now = 1060
+    stats.record(64)
+    assert stats.snapshot(64)["per_minute"] == 64.0
+
+
+def test_places_in_use_and_their_share():
+    clock = Clock()
+    stats = EmbedStats(clock=clock)
+    stats.record(16)
+    clock.now = 30
+    stats.record(64, "subpc")
+    snap = stats.snapshot(100)
+    assert snap["places"] == ["cpu", "subpc"] and snap["done_by"] == {"cpu": 16, "subpc": 64}
+    clock.now = 80  # notePC has not worked for over a minute
+    snap = stats.snapshot(100)
+    assert snap["places"] == ["subpc"] and snap["done_by"] == {"cpu": 16, "subpc": 64}
